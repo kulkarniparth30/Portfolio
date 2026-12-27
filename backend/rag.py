@@ -536,7 +536,7 @@ CONTEXT:
                 for line in a_text.split("\n"):
                     l = line.strip()
                     if l.startswith("-") or l.startswith("•") or l.startswith("*"):
-                        clean_lines.append(f"• {re.sub(r'^[•\-*]\s*', '', l)}")
+                        clean_lines.append("• " + re.sub(r'^[•\-*]\s*', '', l))
                     elif l:
                         clean_lines.append(l)
                 answer = f"**{q_text}**\n\n" + "\n".join(clean_lines)
@@ -548,9 +548,9 @@ CONTEXT:
             body_lines = []
             for line in lines[1:]:
                 if line.startswith("-") or line.startswith("•") or line.startswith("*"):
-                    body_lines.append(f"• {re.sub(r'^[•\-*]\s*', '', line)}")
+                    body_lines.append("• " + re.sub(r'^[•\-*]\s*', '', line))
                 elif line.startswith("#"):
-                    body_lines.append(f"\n**{line.replace('#', '').strip()}**")
+                    body_lines.append("\n**" + line.replace('#', '').strip() + "**")
                 else:
                     body_lines.append(line)
             
