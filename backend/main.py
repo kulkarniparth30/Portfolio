@@ -1,10 +1,12 @@
 import os
-os.environ["KMP_DUPLICATE_LIB_OK"] = "TRUE"
 from typing import List, Dict, Optional
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 from rag import RAGPipeline
+
+load_dotenv()
 
 app = FastAPI(
     title="Parth AI Portfolio Assistant API",
@@ -57,9 +59,9 @@ def health_check():
     return {
         "status": "healthy",
         "chunks_indexed": len(rag_pipeline.vector_store.chunks),
-        "vector_database": "FAISS (IndexFlatIP, 384-dim)",
+        "vector_database": "Lightweight Hybrid BM25 (In-Memory)",
         "gemini_api_configured": bool(os.getenv("GEMINI_API_KEY")),
-        "model": "gemini-2.5-flash (FAISS Indexed)" if os.getenv("GEMINI_API_KEY") else "FAISS-Semantic-Retrieval"
+        "model": "gemini-2.5-flash (Verified RAG)" if os.getenv("GEMINI_API_KEY") else "Hybrid-BM25-Synthesis"
     }
 
 @app.post("/api/chat", response_model=ChatResponse)

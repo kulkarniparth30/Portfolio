@@ -1,12 +1,9 @@
 import os
 import glob
 import re
-import json
-import numpy as np
-from typing import List, Dict, Any, Optional
-
-import faiss
-from sentence_transformers import SentenceTransformer
+import math
+from collections import Counter
+from typing import List, Dict, Any
 
 # Optional Google GenAI client
 try:
@@ -14,6 +11,20 @@ try:
     GENAI_AVAILABLE = True
 except ImportError:
     GENAI_AVAILABLE = False
+
+STOPWORDS = {
+    "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
+    "in", "on", "at", "to", "for", "of", "with", "by", "about", "as",
+    "into", "like", "through", "after", "over", "between", "out", "from",
+    "up", "down", "and", "or", "but", "if", "then", "else", "when", "what",
+    "which", "who", "whom", "this", "that", "these", "those", "am", "do",
+    "does", "did", "can", "could", "should", "would", "will", "just", "me",
+    "my", "your", "his", "her", "its", "our", "their", "tell", "give", "show",
+}
+
+def _tokenize(text: str) -> List[str]:
+    tokens = re.findall(r"[a-z0-9][a-z0-9+#.-]*", text.lower())
+    return [t for t in tokens if len(t) > 1 and t not in STOPWORDS]
 
 SOURCE_LABEL_MAP = {
     "projects.md": "Verified Projects",
@@ -42,75 +53,72 @@ class KnowledgeChunk:
             "title": self.title
         }
 
-class FAISSVectorStore:
-    def __init__(self, embedding_model_name: str = "all-MiniLM-L6-v2", index_path: str = "faiss_index.bin", meta_path: str = "faiss_meta.json"):
-        self.embedding_model = SentenceTransformer(embedding_model_name)
-        self.dimension = 384
-        self.index_path = index_path
-        self.meta_path = meta_path
-        self.index = faiss.IndexFlatIP(self.dimension)
+class LightweightBM25Store:
+    """Zero-dependency in-memory BM25 retriever (<1 MB RAM, ideal for free-tier hosts)."""
+
+    def __init__(self, k1: float = 1.5, b: float = 0.75):
+        self.k1 = k1
+        self.b = b
         self.chunks: List[KnowledgeChunk] = []
+        self.doc_tokens: List[Counter] = []
+        self.doc_lengths: List[int] = []
+        self.avg_doc_len: float = 0.0
+        self.idf: Dict[str, float] = {}
 
-    def build_and_save(self, chunks: List[KnowledgeChunk]):
+    def build(self, chunks: List[KnowledgeChunk]):
         self.chunks = chunks
-        if not chunks:
-            return
+        self.doc_tokens = []
+        self.doc_lengths = []
+        df: Counter = Counter()
 
-        texts = [f"{c.title}\n{c.content}" for c in chunks]
-        embeddings = self.embedding_model.encode(texts, convert_to_numpy=True, show_progress_bar=False)
-        faiss.normalize_L2(embeddings)
+        for c in chunks:
+            tokens = _tokenize(f"{c.title} {c.title} {c.content}")
+            tf = Counter(tokens)
+            self.doc_tokens.append(tf)
+            self.doc_lengths.append(len(tokens))
+            for term in tf:
+                df[term] += 1
 
-        self.index = faiss.IndexFlatIP(self.dimension)
-        self.index.add(embeddings.astype(np.float32))
-
-        faiss.write_index(self.index, self.index_path)
-        with open(self.meta_path, "w", encoding="utf-8") as f:
-            json.dump([c.to_dict() for c in chunks], f, indent=2)
-        print(f"[FAISS] Built and saved {len(chunks)} vectors to {self.index_path}")
-
-    def load_if_exists(self) -> bool:
-        if os.path.exists(self.index_path) and os.path.exists(self.meta_path):
-            try:
-                self.index = faiss.read_index(self.index_path)
-                with open(self.meta_path, "r", encoding="utf-8") as f:
-                    meta_data = json.load(f)
-                self.chunks = [KnowledgeChunk(**item) for item in meta_data]
-                print(f"[FAISS] Loaded {len(self.chunks)} vectors from {self.index_path}")
-                return True
-            except Exception as e:
-                print(f"[FAISS] Could not load existing index: {e}")
-        return False
+        n_docs = len(chunks)
+        self.avg_doc_len = (sum(self.doc_lengths) / n_docs) if n_docs else 0.0
+        self.idf = {
+            term: math.log(1.0 + (n_docs - freq + 0.5) / (freq + 0.5))
+            for term, freq in df.items()
+        }
 
     def search(self, query: str, top_k: int = 3) -> List[KnowledgeChunk]:
-        if self.index.ntotal == 0 or not self.chunks:
+        if not self.chunks:
             return []
 
-        query_vector = self.embedding_model.encode([query], convert_to_numpy=True)
-        faiss.normalize_L2(query_vector)
+        q_tokens = _tokenize(query)
+        if not q_tokens:
+            return self.chunks[:top_k]
 
-        distances, indices = self.index.search(query_vector.astype(np.float32), min(top_k * 2, self.index.ntotal))
-        results = []
-        for idx in indices[0]:
-            if 0 <= idx < len(self.chunks):
-                results.append(self.chunks[idx])
-        return results
+        scores = []
+        for idx, tf in enumerate(self.doc_tokens):
+            doc_len = self.doc_lengths[idx] or 1
+            score = 0.0
+            for term in q_tokens:
+                if term not in tf:
+                    continue
+                freq = tf[term]
+                idf = self.idf.get(term, 0.0)
+                denom = freq + self.k1 * (1.0 - self.b + self.b * (doc_len / (self.avg_doc_len or 1.0)))
+                score += idf * (freq * (self.k1 + 1.0)) / denom
+            scores.append((score, idx))
+
+        scores.sort(key=lambda x: x[0], reverse=True)
+        return [self.chunks[idx] for score, idx in scores[: max(top_k * 2, top_k)] if score > 0]
 
 class RAGPipeline:
     def __init__(self, kb_dir: str):
         self.kb_dir = kb_dir
-        base_dir = os.path.dirname(os.path.abspath(__file__))
-        index_file = os.path.join(base_dir, "faiss_index.bin")
-        meta_file = os.path.join(base_dir, "faiss_meta.json")
-        self.vector_store = FAISSVectorStore(index_path=index_file, meta_path=meta_file)
+        self.vector_store = LightweightBM25Store()
         self.load_or_rebuild()
 
     def load_or_rebuild(self, force: bool = False):
-        if not force and self.vector_store.load_if_exists():
-            print(f"[RAG Pipeline] Loaded {len(self.vector_store.chunks)} chunks from existing FAISS index.")
-            return
-
         chunks = []
-        files = glob.glob(os.path.join(self.kb_dir, "*.md"))
+        files = sorted(glob.glob(os.path.join(self.kb_dir, "*.md")))
         chunk_id = 0
 
         for file_path in files:
@@ -125,7 +133,6 @@ class RAGPipeline:
                     if not sec:
                         continue
                     lines = [l.strip() for l in sec.split("\n") if l.strip()]
-                    # Skip top-level empty title chunks (e.g. just "# Technical Skills")
                     if len(lines) <= 1 and lines and lines[0].startswith("#"):
                         continue
                     title = lines[0].replace("#", "").strip() if lines else source_file
@@ -139,11 +146,11 @@ class RAGPipeline:
             except Exception as e:
                 print(f"[RAG] Error reading {file_path}: {e}")
 
-        self.vector_store.build_and_save(chunks)
-        print(f"[RAG Pipeline] Indexed {len(chunks)} chunks into FAISS vector database.")
+        self.vector_store.build(chunks)
+        print(f"[RAG Pipeline] Indexed {len(chunks)} chunks into lightweight BM25 store.")
 
     def retrieve(self, query: str, top_k: int = 3) -> List[KnowledgeChunk]:
-        """Hybrid retrieval: FAISS semantic search + intent keyword matching."""
+        """Hybrid retrieval: BM25 lexical ranking + intent keyword matching."""
         dense_results = self.vector_store.search(query, top_k=top_k)
         
         query_lower = query.lower()
@@ -168,7 +175,7 @@ class RAGPipeline:
             elif ("agent-guard" in query_lower or "open source" in query_lower or "pr" in query_lower) and "agent-guard" in title_lower:
                 exact_boosted.insert(0, chunk)
             # Priority 2: Sections
-            elif any(w in query_lower for w in ["education", "college", "degree", "cgpa", "rscoe"]) and chunk.source == "education.md":
+            elif any(w in query_lower for w in ["education", "college", "degree", "cgpa", "rscoe", "university", "study"]) and chunk.source == "education.md":
                 exact_boosted.append(chunk)
             elif any(w in query_lower for w in ["certification", "oracle", "certificate"]) and chunk.source == "certifications.md":
                 exact_boosted.append(chunk)

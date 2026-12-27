@@ -1,25 +1,15 @@
----
-title: Parth AI Portfolio Backend
-emoji: 🤖
-colorFrom: purple
-colorTo: indigo
-sdk: docker
-app_port: 8000
-pinned: false
----
-
 # Parth AI Portfolio Assistant API
 
-FastAPI + FAISS + SentenceTransformers (`all-MiniLM-L6-v2`) RAG backend for Parth Kulkarni's portfolio chatbot, with optional Gemini (`gemini-2.5-flash`) generation.
+Lightweight FastAPI RAG backend for Parth Kulkarni's portfolio chatbot. Uses in-memory **BM25 + TF-IDF hybrid retrieval** over `knowledge_base/*.md` (~50 MB RAM, ideal for **Render Free Tier**) paired with **Gemini 2.5 Flash** (`gemini-2.5-flash`) for grounded answer generation.
 
-## Environment Variables / Secrets
+## Environment Variables
 
-- `GEMINI_API_KEY` *(optional)*: Add in **Settings → Variables and secrets** to enable Gemini 2.5 Flash grounded generation. Without it, the backend runs in `FAISS-Semantic-Retrieval` mode.
+- `GEMINI_API_KEY` *(recommended)*: Enables Gemini 2.5 Flash grounded generation. Without it, the backend runs deterministic synthesis over the knowledge base.
 
 ## Endpoints
 
 - `GET /` — Service status & endpoint index
 - `GET /api/health` — Health check & indexed chunk count
 - `POST /api/chat` — RAG chat endpoint
-- `POST /api/reload-kb` — Rebuild FAISS index from `knowledge_base/*.md`
+- `POST /api/reload-kb` — Reload markdown files from `knowledge_base/*.md`
 - `GET /docs` — Interactive Swagger UI
