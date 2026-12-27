@@ -12,7 +12,9 @@ import {
 } from "react-icons/fa";
 import "./Chatbot.css";
 
-const API_BASE_URL = process.env.REACT_APP_API_URL || "http://127.0.0.1:8001";
+const API_BASE_URL = (
+  process.env.REACT_APP_API_URL || "http://127.0.0.1:8001"
+).replace(/\/+$/, "");
 
 const SUGGESTED_QUESTIONS = [
   "What are the architecture details of Omni-Agent (LangGraph + MCP)?",
@@ -206,7 +208,7 @@ function Chatbot() {
           message: text,
           history: historyPayload,
         },
-        { timeout: 15000 }
+        { timeout: 45000 }
       );
 
       const botMsg = {
